@@ -1,0 +1,98 @@
+name: Build Orca Windows Portable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Orca version tag'
+        required: true
+        default: 'v1.4.327'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64 Portable
+    runs-on: windows-2022
+    timeout-minutes: 120
+
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      CI: 'true'
+
+    steps:
+      - name: Checkout Orca source
+        uses: actions/checkout@v6
+        with:
+          repository: stablyai/orca
+          ref: ${{ inputs.version }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Check environment
+        shell: pwsh
+        run: |
+          node --version
+          pnpm --version
+          rustc --version
+          cargo --version
+          python --version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install mobile web dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Build Bun AOT runtime
+        uses: ./.github/actions/build-bun-aot-runtime-asset
+
+      - name: Build Orca
+        run: pnpm run build:release
+
+      - name: Prepare Electron runtime
+        run: pnpm run ensure:electron-runtime
+
+      - name: Build Windows unpacked directory
+        env:
+          ORCA_BUNDLED_BUN_AOT_RUNTIME: .build/bun-aot-runtime/orca-runtime-win32-x64.exe
+        run: >
+          pnpm exec electron-builder
+          --config config/electron-builder.config.cjs
+          --win
+          --x64
+          --dir
+          --publish never
+
+      - name: Verify build output
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist/win-unpacked/Orca.exe")) {
+            throw "Orca.exe not found"
+          }
+
+          Get-ChildItem dist/win-unpacked
+
+      - name: Upload portable package
+        uses: actions/upload-artifact@v7
+        with:
+          name: Orca-${{ inputs.version }}-Windows-x64-Portable
+          path: dist/win-unpacked/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 30
